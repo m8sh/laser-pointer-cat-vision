@@ -2,3 +2,4 @@ data/
 *.mp4
 __pycache__/
 models/
+*.zip
