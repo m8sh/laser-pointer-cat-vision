@@ -180,3 +180,117 @@ def main():
 
     detector = YOLO(DETECTOR)
     pose_model = YOLO(POSE_MODEL)
+
+    rows = []
+    scale_x = None
+    scale_y = None
+    for idx, frame in get_frames(video_path, wanted):
+        if scale_x is None:
+            scale_x = calibration_width / frame.shape[1]
+            scale_y = calibration_height / frame.shape[0]
+            if scale_x != 1 or scale_y != 1:
+                print(f"The calibration still is {calibration_width}x{calibration_height} but the video is "
+                      f"{frame.shape[1]}x{frame.shape[0]}")
+
+        row = {}
+        for name in field_names():
+            row[name] = ""
+        row["frame"] = idx
+        row["time_s"] = round(idx / fps, 3)
+        row["cat_found"] = 0
+        row["dot_found"] = 0
+
+        cat = find_cat(detector, pose_model, frame)
+        if cat is not None:
+            row["cat_found"] = 1
+            row["cat_conf"] = round(cat["conf"], 3)
+            row["box_x1"], row["box_y1"], row["box_x2"], row["box_y2"] = [round(value, 1) for value in cat["box"]]
+            if cat["points"] is not None:
+                for i, keypoint in enumerate(KEYPOINTS):
+                    point_x, point_y, point_conf = cat["points"][i]
+                    row[f"{keypoint}_x"] = round(point_x, 1)
+                    row[f"{keypoint}_y"] = round(point_y, 1)
+                    row[f"{keypoint}_conf"] = round(point_conf, 3)
+            pixel, source = cat_floor_pixel(cat)
+            floor_x, floor_y = to_floor(pixel, homography, scale_x, scale_y)
+            row["cat_floor_x"] = round(floor_x, 3)
+            row["cat_floor_y"] = round(floor_y, 3)
+            row["cat_from"] = source
+
+        if idx in dots:
+            dot_x, dot_y = dots[idx]
+            row["dot_found"] = 1
+            row["dot_x"] = dot_x
+            row["dot_y"] = dot_y
+            floor_x, floor_y = to_floor((dot_x, dot_y), homography, scale_x, scale_y)
+            row["dot_floor_x"] = round(floor_x, 3)
+            row["dot_floor_y"] = round(floor_y, 3)
+
+        if row["cat_floor_x"] != "" and row["dot_floor_x"] != "":
+            distance = math.dist((row["cat_floor_x"], row["cat_floor_y"]), (row["dot_floor_x"],
+                                                                            row["dot_floor_y"]))
+            row["cat_dot_distance_m"] = round(distance, 3)
+
+        rows.append(row)
+        if len(rows) % round(10 * fps / FRAME_STRIDE) == 0:
+            print(f"{session}: {idx / fps:.0f}")
+
+    OUT.mkdir(parents=True, exist_ok=True)
+    track_path = OUT / f"{session}_track.csv"
+    with track_path.open("w", newline="") as track_file:
+        writer = csv.DictWriter(track_file, fieldnames=field_names())
+        writer.writeheader()
+        writer.writerows(rows)
+
+    cat_found = 0
+    dot_found = 0
+    distances = []
+    sources = {"paws": 0, "paw": 0, "box": 0}
+    for row in rows:
+        if row["cat_found"] == 1:
+            cat_found += 1
+            sources[row["cat_from"]] += 1
+        if row["dot_found"] == 1:
+            dot_found += 1
+        if row["cat_dot_distance_m"] != "":
+            distances.append(row["cat_dot_distance_m"])
+
+    median_distance = None
+    close_share = None
+    if distances:
+        median_distance = float(np.median(distances))
+        close_count = 0
+        for distance in distances:
+            if distance <= CLOSE_DISTANCE:
+                close_count += 1
+        close_share = close_count / len(distances)
+
+    summary = {
+        "session": session,
+        "frames_checked": len(rows),
+        "frame_stride": FRAME_STRIDE,
+        "cat_found": cat_found,
+        "dot_found": dot_found,
+        "both_found": len(distances),
+        "cat_position_from": sources,
+        "median_cat_dot_distance_m": median_distance,
+        "close_distance_m": CLOSE_DISTANCE,
+        "share_of_time_close_to_dot": close_share,
+    }
+    RESULTS.mkdir(parents=True, exist_ok=True)
+    summary_path = RESULTS / f"track_summary_{session}.json"
+    summary_path.write_text(json.dumps(summary, indent=2))
+
+    map_path = RESULTS / f"floor_map_{session}.png"
+    draw_map(rows, session, map_path)
+
+    print(f"checked {len(rows)} frames: cat in {cat_found}, dot in {dot_found}, both in {len(distances)}")
+    print(f"cat position came from both paws {sources['paws']}, one paw {sources['paw']}, box bottom {sources['box']}")
+    if median_distance is not None:
+        print(f"median cat-to-dot distance {median_distance:.2f} m, within {CLOSE_DISTANCE} m {close_share:.0%} of the "
+              f"time")
+    print(f"Saved {track_path}, {map_path} and {summary_path}")
+
+
+if __name__ == "__main__":
+    main()
