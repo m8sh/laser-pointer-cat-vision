@@ -41,3 +41,17 @@ def video_fps_and_nframes(video_path):
     nframes = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     cap.release()
     return fps, nframes
+
+def get_frames(path, wanted):
+    targets = iter(sorted(set(wanted)))
+    target = next(targets, None)
+    cap = open_video(path)
+    idx = 0
+    while target is not None and cap.grab() is True:
+        if idx == target:
+            ok, frame = cap.retrieve()
+            if ok:
+                yield idx, frame
+            target = next(targets, None)
+        idx += 1
+    cap.release()
